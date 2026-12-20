@@ -7,27 +7,16 @@ const app = express();
 const PORT = process.env.PORT || 3000;
 const DATA_FILE = path.join(__dirname, 'visits.json');
 
-const SEED_VISITS = [
-  {
-    id: 1,
-    customerName: 'Ramesh Traders',
-    location: 'HSR Layout',
-    notes: 'Quote follow-up',
-    status: 'Pending',
-    createdAt: new Date().toISOString(),
-    visitedAt: null,
-  },
-];
-
 function loadVisits() {
   try {
     if (!fs.existsSync(DATA_FILE)) {
-      fs.writeFileSync(DATA_FILE, JSON.stringify(SEED_VISITS, null, 2));
-      return [...SEED_VISITS];
+      fs.writeFileSync(DATA_FILE, JSON.stringify([], null, 2));
+      return [];
     }
-    return JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    const parsed = JSON.parse(fs.readFileSync(DATA_FILE, 'utf8'));
+    return Array.isArray(parsed) ? parsed : [];
   } catch {
-    return [...SEED_VISITS];
+    return [];
   }
 }
 
@@ -41,18 +30,35 @@ app.use(
   cors({
     origin: '*',
     methods: ['GET', 'POST', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type'],
+    allowedHeaders: ['Content-Type', 'X-Device-Id'],
   })
 );
 app.use(express.json());
 
+function getDeviceId(req) {
+  const raw = req.header('x-device-id') || req.query.deviceId || '';
+  const cleaned = String(raw).trim();
+  return cleaned.length >= 6 && cleaned.length <= 128 ? cleaned : null;
+}
+
 app.get('/health', (req, res) => res.status(200).json({ ok: true }));
-app.get('/api/visits', (req, res) => res.json(visits));
+
+app.get('/api/visits', (req, res) => {
+  const deviceId = getDeviceId(req);
+  if (!deviceId) return res.status(400).json({ error: 'Missing X-Device-Id' });
+
+  const scoped = visits.filter((v) => v.deviceId === deviceId);
+  res.json(scoped);
+});
 
 app.post('/api/visits', (req, res) => {
+  const deviceId = getDeviceId(req);
+  if (!deviceId) return res.status(400).json({ error: 'Missing X-Device-Id' });
+
   const nextId = visits.length ? Math.max(...visits.map((v) => v.id)) + 1 : 1;
   const visit = {
     id: nextId,
+    deviceId,
     customerName: String(req.body?.customerName || '').trim(),
     location: String(req.body?.location || '').trim(),
     notes: String(req.body?.notes || '').trim(),
@@ -66,7 +72,12 @@ app.post('/api/visits', (req, res) => {
 });
 
 app.patch('/api/visits/:id', (req, res) => {
-  const visit = visits.find((v) => v.id === Number(req.params.id));
+  const deviceId = getDeviceId(req);
+  if (!deviceId) return res.status(400).json({ error: 'Missing X-Device-Id' });
+
+  const visit = visits.find(
+    (v) => v.id === Number(req.params.id) && v.deviceId === deviceId
+  );
   if (!visit) return res.status(404).json({ error: 'Not found' });
 
   const nextStatus =
@@ -79,14 +90,22 @@ app.patch('/api/visits/:id', (req, res) => {
 });
 
 app.delete('/api/visits', (req, res) => {
-  visits = [];
+  const deviceId = getDeviceId(req);
+  if (!deviceId) return res.status(400).json({ error: 'Missing X-Device-Id' });
+
+  visits = visits.filter((v) => v.deviceId !== deviceId);
   saveVisits(visits);
   res.status(204).send();
 });
 
 app.delete('/api/visits/:id', (req, res) => {
+  const deviceId = getDeviceId(req);
+  if (!deviceId) return res.status(400).json({ error: 'Missing X-Device-Id' });
+
   const before = visits.length;
-  visits = visits.filter((v) => v.id !== Number(req.params.id));
+  visits = visits.filter(
+    (v) => !(v.id === Number(req.params.id) && v.deviceId === deviceId)
+  );
   if (visits.length === before) return res.status(404).json({ error: 'Not found' });
   saveVisits(visits);
   res.status(204).send();
